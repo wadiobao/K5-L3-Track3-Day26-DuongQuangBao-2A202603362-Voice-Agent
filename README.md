@@ -1,5 +1,7 @@
 # Day 26 — Multimodal 2: Voice Agent hỏi đáp
 
+Phiên bản hoàn thiện hiện tại dùng domain **tư vấn mua và sử dụng máy tính PC**.
+
 Track 3A / 3B · Voice model & agent
 
 | | |
