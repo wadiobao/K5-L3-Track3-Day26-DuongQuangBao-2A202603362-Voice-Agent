@@ -22,12 +22,24 @@ class TranscriptLogger:
     def write(self, role: str, text: str | None, **extra: object) -> None:
         if not text:
             return
+        self._append({"role": role, "text": text, **extra})
+
+    def write_latency(self, latency_s: float, **extra: object) -> None:
+        """Ghi độ trễ một lượt (UserStoppedSpeaking → BotStartedSpeaking) vào JSONL."""
+        self._append(
+            {
+                "role": "metric",
+                "event": "latency",
+                "latency_s": round(latency_s, 3),
+                **extra,
+            }
+        )
+
+    def _append(self, fields: dict[str, object]) -> None:
         record = {
             "ts": round(time.time(), 3),
             "session": self.session_id,
-            "role": role,
-            "text": text,
-            **extra,
+            **fields,
         }
         with self.path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, ensure_ascii=False) + "\n")

@@ -6,11 +6,20 @@ Fail ở đây thường do (1) đổi provider mà chưa cập nhật services.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from voice_agent.config import load_config
 from voice_agent.prompts import build_system_prompt
-from voice_agent.services import build_llm, build_stt, build_tts, build_vad
+from voice_agent.services import (
+    _attach_tool_extra_content,
+    _NormalizedToolCallStream,
+    build_llm,
+    build_stt,
+    build_tts,
+    build_vad,
+)
 from voice_agent.tools import SEARCH_KNOWLEDGE, knowledge_tool_schema, make_knowledge_handler
 
 
@@ -91,3 +100,69 @@ def test_system_prompt_enforces_voice_and_grounding(base_env):
     assert "Mai" in prompt
     assert SEARCH_KNOWLEDGE in prompt
     assert "markdown" in prompt
+
+
+async def test_normalized_tool_call_stream_fixes_none_index_and_captures_extra():
+    class FakeStream:
+        def __init__(self, chunks):
+            self._chunks = chunks
+            self.closed = False
+
+        async def __aiter__(self):
+            for c in self._chunks:
+                yield c
+
+        async def close(self):
+            self.closed = True
+
+    tc1 = SimpleNamespace(
+        index=None,
+        id="call_1",
+        extra_content={"google": {"thought_signature": "sig-1"}},
+    )
+    tc2 = SimpleNamespace(
+        index=None,
+        id="call_2",
+        model_extra={"extra_content": {"google": {"thought_signature": "sig-2"}}},
+    )
+    chunks = [
+        SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(tool_calls=[tc1]))]),
+        SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(tool_calls=[tc2]))]),
+    ]
+    raw = FakeStream(chunks)
+    extras: dict[str, object] = {}
+    wrapped = _NormalizedToolCallStream(raw, extras)
+
+    seen = [c async for c in wrapped]
+    await wrapped.close()
+
+    assert [c.choices[0].delta.tool_calls[0].index for c in seen] == [0, 1]
+    assert extras == {
+        "call_1": {"google": {"thought_signature": "sig-1"}},
+        "call_2": {"google": {"thought_signature": "sig-2"}},
+    }
+    assert raw.closed is True
+
+
+def test_attach_tool_extra_content_preserves_original_context(base_env):
+    original_tc = {"id": "call_1", "type": "function", "function": {"name": "search_knowledge"}}
+    messages = [{"role": "assistant", "tool_calls": [original_tc]}]
+    extras = {"call_1": {"google": {"thought_signature": "sig-1"}}}
+
+    attached = _attach_tool_extra_content(messages, extras)
+
+    assert attached[0]["tool_calls"][0]["extra_content"] == extras["call_1"]
+    assert "extra_content" not in original_tc
+
+    cfg = load_config(
+        {
+            **base_env,
+            "LLM_BASE_URL": "https://generativelanguage.googleapis.com/v1beta/openai/",
+            "LLM_MODEL": "gemini-2.5-flash",
+        }
+    )
+    llm = build_llm(cfg, "sys")
+    assert llm.supports_developer_role is False
+    llm._tool_call_extra_content.update(extras)
+    params = llm.build_chat_completion_params({"messages": messages})
+    assert params["messages"][0]["tool_calls"][0]["extra_content"] == extras["call_1"]
